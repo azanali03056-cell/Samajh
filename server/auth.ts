@@ -4,7 +4,10 @@ import type { NextFunction, Request, Response } from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 
-import firebaseConfig from '../firebase-applet-config.json';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const firebaseConfig = require('../firebase-applet-config.json') as { projectId?: string };
 
 interface FirebaseConfigFile {
   projectId?: string;
