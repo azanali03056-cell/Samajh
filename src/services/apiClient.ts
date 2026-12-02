@@ -25,6 +25,17 @@ function buildNonJsonResponseError(status: number): AnalyzeDocumentResponse {
       trace: [],
     };
   }
+  if (status === 404) {
+    return {
+      ok: false,
+      reasonCode: 'UPSTREAM_ERROR',
+      messageUrdu:
+        'سرور API سروس (404) موصول نہیں ہوئی۔ Vercel پر نیا کوڈ (api/ فولڈر) گٹ ہب پر پش کر کے ری ڈپلائی کریں۔',
+      messageEnglish:
+        'API endpoint not found (HTTP 404). Ensure backend serverless function (api/ folder) is deployed.',
+      trace: [],
+    };
+  }
   if (status === 502 || status === 503 || status === 504) {
     return {
       ok: false,
