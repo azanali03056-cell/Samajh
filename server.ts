@@ -296,7 +296,7 @@ async function startServer() {
       appType: 'spa',
     });
     app.use(vite.middlewares);
-  } else {
+  } else if (!process.env.VERCEL) {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('/{*splat}', (_req, res) => {
@@ -309,12 +309,16 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    const cfg = resolveTextModelConfig();
-    console.log(
-      `Samajh server running on http://localhost:${PORT} | Gemini primary=${cfg.primaryModel} (${cfg.primarySource}) fallbacks=[${cfg.fallbackModels.join(',')}] tts=${getConfiguredTtsModel()}`
-    );
-  });
+  if (!process.env.VERCEL) {
+    app.listen(PORT, '0.0.0.0', () => {
+      const cfg = resolveTextModelConfig();
+      console.log(
+        `Samajh server running on http://localhost:${PORT} | Gemini primary=${cfg.primaryModel} (${cfg.primarySource}) fallbacks=[${cfg.fallbackModels.join(',')}] tts=${getConfiguredTtsModel()}`
+      );
+    });
+  }
 }
 
 startServer();
+
+export default app;

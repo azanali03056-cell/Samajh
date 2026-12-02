@@ -122,6 +122,13 @@ export async function signInWithGoogle(): Promise<User> {
       cachedCalendarAccessToken = credential.accessToken;
     }
     return result.user;
+  } catch (err: any) {
+    if (err?.code === 'auth/unauthorized-domain') {
+      throw new Error(
+        'This domain (samajh-henna.vercel.app) is not authorized in Firebase. Please add samajh-henna.vercel.app to Firebase Console > Authentication > Settings > Authorized domains.'
+      );
+    }
+    throw err;
   } finally {
     isSigningIn = false;
   }
