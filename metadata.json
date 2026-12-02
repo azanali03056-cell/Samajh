@@ -1,0 +1,6 @@
+{
+  "name": "Samajh — سمجھ",
+  "description": "آپ کے مشکل دستاویزات، آسان اردو میں۔ Simple Urdu explanations, spoken audio, action checklists, and deadline reminders for official documents.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,318 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwnerVerified(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCategory(cat) {
+      return cat is string && cat in ['traffic_challan', 'bank_notice', 'school_fee', 'government_tax'];
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidBoundedList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen;
+    }
+
+    function isValidObjectList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen;
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen;
+    }
+
+    function isValidConfidence(val) {
+      return val is string && val in ['high', 'medium', 'low', 'missing'];
+    }
+
+    function isValidOptionalMap(data, key) {
+      return !(key in data) || data[key] == null || data[key] is map;
+    }
+
+    function isValidIssuerMap(issuer) {
+      return issuer is map &&
+        issuer.keys().hasAll(['confidence']) &&
+        issuer.keys().hasOnly(['value', 'confidence', 'evidence', 'boundingBox']) &&
+        isValidConfidence(issuer.confidence) &&
+        isValidOptionalString(issuer, 'value', 300) &&
+        isValidOptionalString(issuer, 'evidence', 1000) &&
+        isValidOptionalMap(issuer, 'boundingBox');
+    }
+
+    function isValidContactDetailsMap(contact) {
+      return contact is map &&
+        contact.keys().hasAll(['confidence']) &&
+        contact.keys().hasOnly(['officeName', 'phone', 'address', 'evidence', 'confidence', 'boundingBox']) &&
+        isValidConfidence(contact.confidence) &&
+        isValidOptionalString(contact, 'officeName', 300) &&
+        isValidOptionalString(contact, 'phone', 100) &&
+        isValidOptionalString(contact, 'address', 500) &&
+        isValidOptionalString(contact, 'evidence', 1000) &&
+        isValidOptionalMap(contact, 'boundingBox');
+    }
+
+    function isValidReplyRequiredMap(reply) {
+      return reply is map &&
+        reply.keys().hasAll(['required', 'reason']) &&
+        reply.keys().hasOnly(['required', 'reason', 'evidence']) &&
+        reply.required is bool &&
+        isValidString(reply.reason, 0, 1000) &&
+        isValidOptionalString(reply, 'evidence', 1000);
+    }
+
+    function isValidUrduReplyDraft(draft) {
+      return draft is map &&
+        draft.keys().hasAll(['urduDraft', 'englishSummary', 'placeholdersUsed']) &&
+        draft.keys().hasOnly(['urduDraft', 'englishSummary', 'placeholdersUsed']) &&
+        isValidString(draft.urduDraft, 1, 15000) &&
+        isValidString(draft.englishSummary, 0, 2000) &&
+        isValidStringList(draft.placeholdersUsed, 20);
+    }
+
+    function isValidOptionalHttpsUrl(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (
+        data[key] is string &&
+        data[key].size() <= maxLen &&
+        data[key].matches('^https://.*')
+      );
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'email', 'preferredLanguage', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'displayName', 'email', 'preferredLanguage', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.uid == request.auth.uid &&
+      data.uid == userId &&
+      isValidString(data.displayName, 1, 200) &&
+      isValidString(data.email, 3, 320) &&
+      data.preferredLanguage in ['ur', 'en'] &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidProcessedDocument(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'fileName', 'mimeType', 'fileSizeBytes', 'category',
+        'issuer', 'referenceNumbers', 'amounts', 'dates', 'contactDetails',
+        'replyRequired', 'missingOrUnclearFields', 'consequencesStated',
+        'urduHeadline', 'urduExplanation', 'englishHeadline', 'englishExplanation',
+        'ttsScriptUrdu', 'explicitSteps', 'suggestedSteps', 'itemsToBring',
+        'agentTrace', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'fileName', 'mimeType', 'fileSizeBytes', 'thumbnailDataUrl',
+        'category', 'issuer', 'referenceNumbers', 'amounts', 'dates',
+        'contactDetails', 'replyRequired', 'missingOrUnclearFields', 'consequencesStated',
+        'urduHeadline', 'urduExplanation', 'englishHeadline', 'englishExplanation',
+        'uncertaintyNoteUrdu', 'uncertaintyNoteEnglish', 'ttsScriptUrdu',
+        'explicitSteps', 'suggestedSteps', 'itemsToBring', 'urduReplyDraft',
+        'agentTrace', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.ownerId == userId &&
+      isValidString(data.fileName, 1, 200) &&
+      data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'] &&
+      data.fileSizeBytes is number &&
+      data.fileSizeBytes > 0 &&
+      data.fileSizeBytes <= 8388608 &&
+      isValidOptionalString(data, 'thumbnailDataUrl', 350000) &&
+      isValidCategory(data.category) &&
+      isValidIssuerMap(data.issuer) &&
+      isValidObjectList(data.referenceNumbers, 30) &&
+      isValidObjectList(data.amounts, 30) &&
+      isValidObjectList(data.dates, 30) &&
+      isValidContactDetailsMap(data.contactDetails) &&
+      isValidReplyRequiredMap(data.replyRequired) &&
+      isValidStringList(data.missingOrUnclearFields, 30) &&
+      isValidStringList(data.consequencesStated, 30) &&
+      isValidString(data.urduHeadline, 1, 500) &&
+      isValidString(data.urduExplanation, 1, 15000) &&
+      isValidString(data.englishHeadline, 1, 500) &&
+      isValidString(data.englishExplanation, 1, 15000) &&
+      isValidOptionalString(data, 'uncertaintyNoteUrdu', 1000) &&
+      isValidOptionalString(data, 'uncertaintyNoteEnglish', 1000) &&
+      isValidString(data.ttsScriptUrdu, 1, 15000) &&
+      isValidObjectList(data.explicitSteps, 30) &&
+      isValidObjectList(data.suggestedSteps, 30) &&
+      isValidObjectList(data.itemsToBring, 30) &&
+      (!( 'urduReplyDraft' in data ) || data.urduReplyDraft == null || isValidUrduReplyDraft(data.urduReplyDraft)) &&
+      isValidObjectList(data.agentTrace, 10) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDeadlineReminder(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'documentId', 'documentCategory', 'issuerName',
+        'titleUrdu', 'titleEnglish', 'dueDateIso', 'rawDateText',
+        'status', 'browserNotifyEnabled', 'leadDays', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'documentId', 'documentCategory', 'issuerName',
+        'titleUrdu', 'titleEnglish', 'dueDateIso', 'rawDateText',
+        'amountPkr', 'status', 'browserNotifyEnabled', 'leadDays',
+        'calendarEventId', 'calendarEventLink', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.ownerId) &&
+      data.ownerId == request.auth.uid &&
+      data.ownerId == userId &&
+      isValidId(data.documentId) &&
+      isValidCategory(data.documentCategory) &&
+      isValidString(data.issuerName, 1, 300) &&
+      isValidString(data.titleUrdu, 1, 500) &&
+      isValidString(data.titleEnglish, 1, 500) &&
+      isValidString(data.dueDateIso, 10, 10) &&
+      data.dueDateIso.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+      isValidString(data.rawDateText, 1, 200) &&
+      (!( 'amountPkr' in data ) || data.amountPkr == null || (data.amountPkr is number && data.amountPkr >= 0)) &&
+      data.status in ['pending', 'completed'] &&
+      data.browserNotifyEnabled is bool &&
+      data.leadDays is number &&
+      data.leadDays >= 0 &&
+      data.leadDays <= 30 &&
+      isValidOptionalString(data, 'calendarEventId', 300) &&
+      isValidOptionalHttpsUrl(data, 'calendarEventLink', 500) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // --- Collection Match Rules ---
+    match /users/{userId} {
+      allow get: if isOwnerVerified(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwnerVerified(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwnerVerified(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'email', 'preferredLanguage', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      match /documents/{docId} {
+        allow get: if isOwnerVerified(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isOwnerVerified(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isOwnerVerified(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && isValidProcessedDocument(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isOwnerVerified(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && isValidProcessedDocument(incoming(), userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['urduReplyDraft', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['explicitSteps', 'suggestedSteps', 'updatedAt'])
+          );
+
+        allow delete: if isOwnerVerified(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      match /deadlines/{deadlineId} {
+        allow get: if isOwnerVerified(userId)
+          && isValidId(userId)
+          && isValidId(deadlineId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isOwnerVerified(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isOwnerVerified(userId)
+          && isValidId(userId)
+          && isValidId(deadlineId)
+          && isValidDeadlineReminder(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId)/documents/$(incoming().documentId))
+          && get(/databases/$(database)/documents/users/$(userId)/documents/$(incoming().documentId)).data.ownerId == request.auth.uid;
+
+        allow update: if isOwnerVerified(userId)
+          && isValidId(userId)
+          && isValidId(deadlineId)
+          && isValidDeadlineReminder(incoming(), userId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().documentId == existing().documentId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (existing().status == 'pending' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['browserNotifyEnabled', 'leadDays', 'updatedAt']) ||
+            (existing().calendarEventId == null && incoming().diff(existing()).affectedKeys().hasOnly(['calendarEventId', 'calendarEventLink', 'updatedAt']))
+          );
+
+        allow delete: if isOwnerVerified(userId)
+          && isValidId(userId)
+          && isValidId(deadlineId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}
