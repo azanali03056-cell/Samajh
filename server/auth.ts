@@ -4,20 +4,31 @@ import type { NextFunction, Request, Response } from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 
+import firebaseConfig from '../firebase-applet-config.json';
+
 interface FirebaseConfigFile {
   projectId?: string;
 }
 
 function loadProjectId(): string {
+  if (process.env.FIREBASE_PROJECT_ID) {
+    return process.env.FIREBASE_PROJECT_ID;
+  }
+  if (firebaseConfig?.projectId && firebaseConfig.projectId !== 'remixed-project-id') {
+    return firebaseConfig.projectId;
+  }
   const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-  if (!fs.existsSync(configPath)) {
-    throw new Error('firebase-applet-config.json not found.');
+  if (fs.existsSync(configPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as FirebaseConfigFile;
+      if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
+        return parsed.projectId;
+      }
+    } catch {
+      // Fallback below
+    }
   }
-  const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as FirebaseConfigFile;
-  if (!parsed.projectId || parsed.projectId === 'remixed-project-id') {
-    throw new Error('Firebase project is not provisioned in firebase-applet-config.json.');
-  }
-  return parsed.projectId;
+  return 'cs-poc-snpvgfginbtste2w0eqtsps';
 }
 
 function getAdminAuth() {

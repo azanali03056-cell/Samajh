@@ -28,11 +28,13 @@ const PORT = Number(process.env.PORT || 3000);
 const largeUploadJson = express.json({ limit: '20mb' });
 const standardJson = express.json({ limit: '100kb' });
 
-app.get('/api/health', (_req, res) => {
+const apiRouter = express.Router();
+
+apiRouter.get('/health', (_req, res) => {
   res.json({ status: 'ok' });
 });
 
-app.post('/api/documents/analyze', largeUploadJson, requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+apiRouter.post('/documents/analyze', largeUploadJson, requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
   const wantsStream =
     Boolean((req.body as { stream?: unknown } | undefined)?.stream === true) ||
     String(req.headers.accept ?? '').includes('application/x-ndjson');
@@ -167,7 +169,7 @@ app.post('/api/documents/analyze', largeUploadJson, requireFirebaseAuth, async (
   }
 });
 
-app.post('/api/documents/draft', standardJson, requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+apiRouter.post('/documents/draft', standardJson, requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const body = req.body as {
       reader?: unknown;
@@ -202,7 +204,7 @@ app.post('/api/documents/draft', standardJson, requireFirebaseAuth, async (req: 
   }
 });
 
-app.post('/api/documents/tts', standardJson, requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+apiRouter.post('/documents/tts', standardJson, requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
   try {
     const body = req.body as { ttsScriptUrdu?: unknown };
     if (typeof body.ttsScriptUrdu !== 'string' || body.ttsScriptUrdu.trim().length === 0) {
@@ -235,6 +237,10 @@ app.post('/api/documents/tts', standardJson, requireFirebaseAuth, async (req: Au
     });
   }
 });
+
+// Mount on both /api and root so all environments (local, Cloud Run, Vercel Serverless Functions) route identically
+app.use('/api', apiRouter);
+app.use(apiRouter);
 
 // Ensure API routes always respond with JSON rather than falling through to HTML error pages
 app.use('/api', (_req, res) => {
