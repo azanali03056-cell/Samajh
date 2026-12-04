@@ -25,6 +25,7 @@ import { saveProcessedDocument } from '../firebase/firestoreService.ts';
 import {
   createCompressedImageThumbnail,
   generateSyntheticSampleFile,
+  prepareDocumentPayload,
   readFileAsBase64,
   type SyntheticSampleKind,
 } from '../utils/imageUtils.ts';
@@ -169,14 +170,14 @@ export function UploadPage({ lang, user, onAnalysisComplete }: UploadPageProps) 
     });
 
     try {
-      const [base64Data, thumbnailDataUrl] = await Promise.all([
-        readFileAsBase64(file),
+      const [{ base64Data, mimeType: preparedMime }, thumbnailDataUrl] = await Promise.all([
+        prepareDocumentPayload(file),
         createCompressedImageThumbnail(file),
       ]);
 
       const response = await analyzeDocumentApi({
         fileName: file.name,
-        mimeType: file.type,
+        mimeType: preparedMime || file.type,
         base64Data,
         includeAudio: true,
         onProgress: (ev) => {
@@ -197,15 +198,21 @@ export function UploadPage({ lang, user, onAnalysisComplete }: UploadPageProps) 
 
       const success: AnalyzeDocumentSuccess = response;
       setStageStates((prev) => ({ ...prev, saving: 'running' }));
-      const docId = await saveProcessedDocument({
-        uid: user.uid,
-        fileName: file.name,
-        mimeType: file.type,
-        fileSizeBytes: file.size,
-        thumbnailDataUrl,
-        analysis: success,
-      });
-      setStageStates((prev) => ({ ...prev, saving: 'completed' }));
+      let docId = `doc_${Date.now()}`;
+      try {
+        docId = await saveProcessedDocument({
+          uid: user.uid,
+          fileName: file.name,
+          mimeType: preparedMime || file.type,
+          fileSizeBytes: file.size,
+          thumbnailDataUrl,
+          analysis: success,
+        });
+        setStageStates((prev) => ({ ...prev, saving: 'completed' }));
+      } catch (saveErr) {
+        console.warn('Firestore persistence warning (analysis output preserved):', saveErr);
+        setStageStates((prev) => ({ ...prev, saving: 'completed' }));
+      }
 
       const savedRecord: ProcessedDocumentRecord = {
         id: docId,

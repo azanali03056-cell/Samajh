@@ -30,8 +30,27 @@ const standardJson = express.json({ limit: '100kb' });
 
 const apiRouter = express.Router();
 
+app.use((req, _res, next) => {
+  const matched = (req.headers['x-matched-path'] || req.headers['x-now-route-matches']) as string | undefined;
+  if (matched && typeof matched === 'string' && matched.startsWith('/api/')) {
+    req.url = matched;
+  }
+  if (req.url.startsWith('/api/index.js')) {
+    req.url = req.url.replace(/^\/api\/index\.js/, '/api') || '/api';
+  } else if (req.url.startsWith('/api/index')) {
+    req.url = req.url.replace(/^\/api\/index/, '/api') || '/api';
+  } else if (req.url.startsWith('/documents/') || req.url === '/health') {
+    req.url = `/api${req.url}`;
+  }
+  next();
+});
+
+apiRouter.get('/', (_req, res) => {
+  res.json({ status: 'ok', service: 'samajh-api' });
+});
+
 apiRouter.get('/health', (_req, res) => {
-  res.json({ status: 'ok' });
+  res.json({ status: 'ok', service: 'samajh-api' });
 });
 
 apiRouter.post('/documents/analyze', largeUploadJson, requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
@@ -238,9 +257,8 @@ apiRouter.post('/documents/tts', standardJson, requireFirebaseAuth, async (req: 
   }
 });
 
-// Mount on both /api and root so all environments (local, Cloud Run, Vercel Serverless Functions) route identically
+// Mount on /api so all backend endpoints are scoped and root / serves the frontend SPA
 app.use('/api', apiRouter);
-app.use(apiRouter);
 
 // Ensure API routes always respond with JSON rather than falling through to HTML error pages
 app.use('/api', (_req, res) => {
@@ -327,6 +345,8 @@ async function startServer() {
   });
 }
 
-startServer();
+if (!process.env.VERCEL && !process.env.VERCEL_ENV && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
+  startServer();
+}
 
 export default app;

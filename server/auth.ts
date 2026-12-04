@@ -6,32 +6,41 @@ import { getAuth } from 'firebase-admin/auth';
 
 import { createRequire } from 'node:module';
 
-const require = createRequire(import.meta.url);
-const firebaseConfig = require('../firebase-applet-config.json') as { projectId?: string };
-
-interface FirebaseConfigFile {
-  projectId?: string;
-}
+const DEFAULT_FIREBASE_PROJECT_ID = 'cs-poc-snpvgfginbtste2w0eqtsps';
+let cachedProjectId: string | null = null;
 
 function loadProjectId(): string {
+  if (cachedProjectId) {
+    return cachedProjectId;
+  }
   if (process.env.FIREBASE_PROJECT_ID) {
-    return process.env.FIREBASE_PROJECT_ID;
+    cachedProjectId = process.env.FIREBASE_PROJECT_ID;
+    return cachedProjectId;
   }
-  if (firebaseConfig?.projectId && firebaseConfig.projectId !== 'remixed-project-id') {
-    return firebaseConfig.projectId;
-  }
-  const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-  if (fs.existsSync(configPath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as FirebaseConfigFile;
-      if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
-        return parsed.projectId;
-      }
-    } catch {
-      // Fallback below
+  try {
+    const require = createRequire(import.meta.url);
+    const cfg = require('../firebase-applet-config.json') as { projectId?: string };
+    if (cfg?.projectId && cfg.projectId !== 'remixed-project-id') {
+      cachedProjectId = cfg.projectId;
+      return cachedProjectId;
     }
+  } catch {
+    // Ignore in bundled serverless environments
   }
-  return 'cs-poc-snpvgfginbtste2w0eqtsps';
+  try {
+    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { projectId?: string };
+      if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
+        cachedProjectId = parsed.projectId;
+        return cachedProjectId;
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  cachedProjectId = DEFAULT_FIREBASE_PROJECT_ID;
+  return cachedProjectId;
 }
 
 function getAdminAuth() {

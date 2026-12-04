@@ -15,13 +15,15 @@ type StreamMessage =
   | { type: 'ping' }
   | { type: 'result'; statusCode: number; payload: AnalyzeDocumentResponse };
 
-function buildNonJsonResponseError(status: number): AnalyzeDocumentResponse {
+function buildNonJsonResponseError(status: number, rawBody?: string): AnalyzeDocumentResponse {
+  const snippet = rawBody ? rawBody.slice(0, 160).replace(/\s+/g, ' ').trim() : '';
+
   if (status === 413) {
     return {
       ok: false,
       reasonCode: 'VALIDATION_ERROR',
-      messageUrdu: 'فائل کا سائز بہت زیادہ ہے۔ براہ کرم 8 MB سے کم سائز کی صاف تصویر یا PDF اپ لوڈ کریں۔',
-      messageEnglish: 'Uploaded file exceeds server request size limit. Please use a file under 8 MB.',
+      messageUrdu: 'فائل کا سائز بہت زیادہ ہے۔ تصویر کو خودکار طور پر چھوٹا کر دیا گیا ہے، براہ کرم دوبارہ کوشش کریں۔',
+      messageEnglish: 'Uploaded file exceeds server request size limit. The image was auto-compressed — please retry.',
       trace: [],
     };
   }
@@ -30,9 +32,20 @@ function buildNonJsonResponseError(status: number): AnalyzeDocumentResponse {
       ok: false,
       reasonCode: 'UPSTREAM_ERROR',
       messageUrdu:
-        'سرور API سروس (404) موصول نہیں ہوئی۔ Vercel پر نیا کوڈ (api/ فولڈر) گٹ ہب پر پش کر کے ری ڈپلائی کریں۔',
+        'سرور API سروس (404) موصول نہیں ہوئی۔ Vercel پر نیا کوڈ گٹ ہب پر پش کر کے ری ڈپلائی کریں۔',
       messageEnglish:
-        'API endpoint not found (HTTP 404). Ensure backend serverless function (api/ folder) is deployed.',
+        'API endpoint not found (HTTP 404). Ensure backend serverless function is deployed on Vercel.',
+      trace: [],
+    };
+  }
+  if (snippet.includes('FUNCTION_INVOCATION_FAILED')) {
+    return {
+      ok: false,
+      reasonCode: 'UPSTREAM_ERROR',
+      messageUrdu:
+        'ورسل (Vercel) پر سرورلیس فنکشن شروع نہیں ہو سکا۔ گٹ ہب پر تازہ ترین کوڈ پش کریں اور Vercel ترتیبات میں GEMINI_API_KEY چیک کریں۔',
+      messageEnglish:
+        'Vercel Serverless Function invocation failed. Ensure latest code is pushed to GitHub, redeploy on Vercel, and verify GEMINI_API_KEY is configured in Vercel Project Settings.',
       trace: [],
     };
   }
@@ -50,7 +63,7 @@ function buildNonJsonResponseError(status: number): AnalyzeDocumentResponse {
     ok: false,
     reasonCode: 'UPSTREAM_ERROR',
     messageUrdu: 'سرور سے غیر متوقع جواب موصول ہوا۔ براہ کرم دوبارہ کوشش کریں۔',
-    messageEnglish: `Unexpected non-JSON server response (HTTP ${status}).`,
+    messageEnglish: `Unexpected server response (HTTP ${status}): ${snippet || 'Non-JSON response'}.`,
     trace: [],
   };
 }
@@ -72,81 +85,120 @@ export async function analyzeDocumentApi(params: {
   timeoutMs?: number;
   onProgress?: (event: AnalyzeStageProgressEvent) => void;
 }): Promise<AnalyzeDocumentResponse> {
-  const token = await getFirebaseIdToken();
-  const controller = new AbortController();
-  const timeoutMs = params.timeoutMs ?? 120_000;
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
-
+  let token = '';
   try {
-    const res = await fetch('/api/documents/analyze', {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/x-ndjson, application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        fileName: params.fileName,
-        mimeType: params.mimeType,
-        base64Data: params.base64Data,
-        includeAudio: params.includeAudio,
-        stream: true,
-      }),
-    });
+    token = await getFirebaseIdToken();
+  } catch {
+    return {
+      ok: false,
+      reasonCode: 'VALIDATION_ERROR',
+      messageUrdu: 'جاری رکھنے کے لیے براہ کرم Google سے سائن ان کریں۔',
+      messageEnglish: 'Please sign in with Google to continue.',
+      trace: [],
+    };
+  }
 
-    const contentType = (res.headers.get('content-type') || '').toLowerCase();
-    if (contentType.includes('application/x-ndjson') && res.body) {
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let finalResult: AnalyzeDocumentResponse | null = null;
+  const runRequest = async (useStream: boolean): Promise<AnalyzeDocumentResponse> => {
+    const controller = new AbortController();
+    const timeoutMs = params.timeoutMs ?? 120_000;
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+    try {
+      const res = await fetch('/api/documents/analyze', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: useStream ? 'application/x-ndjson, application/json' : 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          fileName: params.fileName,
+          mimeType: params.mimeType,
+          base64Data: params.base64Data,
+          includeAudio: params.includeAudio,
+          stream: useStream,
+        }),
+      });
 
-        let newlineIndex = buffer.indexOf('\n');
-        while (newlineIndex !== -1) {
-          const line = buffer.slice(0, newlineIndex).trim();
-          buffer = buffer.slice(newlineIndex + 1);
-          if (line) {
-            const parsed = JSON.parse(line) as StreamMessage;
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (useStream && contentType.includes('application/x-ndjson') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let finalResult: AnalyzeDocumentResponse | null = null;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          let newlineIndex = buffer.indexOf('\n');
+          while (newlineIndex !== -1) {
+            const line = buffer.slice(0, newlineIndex).trim();
+            buffer = buffer.slice(newlineIndex + 1);
+            if (line) {
+              try {
+                const parsed = JSON.parse(line) as StreamMessage;
+                if (parsed.type === 'stage') {
+                  params.onProgress?.(parsed);
+                } else if (parsed.type === 'result') {
+                  finalResult = parsed.payload;
+                }
+              } catch {
+                // Ignore partial chunks
+              }
+            }
+            newlineIndex = buffer.indexOf('\n');
+          }
+        }
+
+        const trailing = buffer.trim();
+        if (trailing) {
+          try {
+            const parsed = JSON.parse(trailing) as StreamMessage;
             if (parsed.type === 'stage') {
               params.onProgress?.(parsed);
             } else if (parsed.type === 'result') {
               finalResult = parsed.payload;
             }
+          } catch {
+            // Ignore malformed trailing
           }
-          newlineIndex = buffer.indexOf('\n');
         }
-      }
 
-      const trailing = buffer.trim();
-      if (trailing) {
-        const parsed = JSON.parse(trailing) as StreamMessage;
-        if (parsed.type === 'stage') {
-          params.onProgress?.(parsed);
-        } else if (parsed.type === 'result') {
-          finalResult = parsed.payload;
+        if (finalResult) {
+          return finalResult;
         }
+        // If stream ended without finalResult, fall back below to direct standard JSON request
+        throw new Error('STREAM_ENDED_WITHOUT_RESULT');
       }
 
-      if (!finalResult) {
-        throw new Error('Document analysis stream ended before returning a result.');
+      const rawText = (await res.text()).trim();
+      if (!rawText) {
+        return buildNonJsonResponseError(res.status, 'Empty server response');
       }
-      return finalResult;
-    }
 
-    const rawText = (await res.text()).trim();
-    if (!rawText || rawText.startsWith('<')) {
-      return buildNonJsonResponseError(res.status);
-    }
+      try {
+        const parsed = JSON.parse(rawText) as AnalyzeDocumentResponse;
+        if (parsed && typeof parsed === 'object') {
+          return parsed;
+        }
+      } catch {
+        return buildNonJsonResponseError(res.status, rawText);
+      }
 
-    return JSON.parse(rawText) as AnalyzeDocumentResponse;
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
+      return buildNonJsonResponseError(res.status, rawText);
+    } finally {
+      window.clearTimeout(timer);
+    }
+  };
+
+  try {
+    // Attempt standard streaming first
+    return await runRequest(true);
+  } catch (firstErr) {
+    if (firstErr instanceof DOMException && firstErr.name === 'AbortError') {
       return {
         ok: false,
         reasonCode: 'UPSTREAM_ERROR',
@@ -157,9 +209,34 @@ export async function analyzeDocumentApi(params: {
         trace: [],
       };
     }
-    throw err;
-  } finally {
-    window.clearTimeout(timer);
+
+    // If streaming failed due to serverless proxy buffering or chunked transfer drops, retry with clean standard JSON POST
+    try {
+      return await runRequest(false);
+    } catch (secondErr) {
+      if (secondErr instanceof DOMException && secondErr.name === 'AbortError') {
+        return {
+          ok: false,
+          reasonCode: 'UPSTREAM_ERROR',
+          messageUrdu:
+            'دستاویز کے تجزیے میں وقت کی حد پوری ہو گئی۔ آپ کی فائل محفوظ ہے، براہ کرم دوبارہ کوشش کریں۔',
+          messageEnglish:
+            'Document analysis request timed out waiting for AI service. Your file is preserved — please retry.',
+          trace: [],
+        };
+      }
+      return {
+        ok: false,
+        reasonCode: 'UPSTREAM_ERROR',
+        messageUrdu:
+          'سرور سے رابطہ قائم نہیں ہو سکا۔ براہ کرم انٹرنیٹ یا Vercel ترتیبات چیک کریں۔',
+        messageEnglish:
+          secondErr instanceof Error
+            ? secondErr.message
+            : 'Connection to server failed. Please verify internet or deployment.',
+        trace: [],
+      };
+    }
   }
 }
 

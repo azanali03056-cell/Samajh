@@ -11,26 +11,38 @@ import path from "node:path";
 import { getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { createRequire } from "node:module";
-var require2 = createRequire(import.meta.url);
-var firebaseConfig = require2("../firebase-applet-config.json");
+var DEFAULT_FIREBASE_PROJECT_ID = "cs-poc-snpvgfginbtste2w0eqtsps";
+var cachedProjectId = null;
 function loadProjectId() {
+  if (cachedProjectId) {
+    return cachedProjectId;
+  }
   if (process.env.FIREBASE_PROJECT_ID) {
-    return process.env.FIREBASE_PROJECT_ID;
+    cachedProjectId = process.env.FIREBASE_PROJECT_ID;
+    return cachedProjectId;
   }
-  if (firebaseConfig?.projectId && firebaseConfig.projectId !== "remixed-project-id") {
-    return firebaseConfig.projectId;
+  try {
+    const require2 = createRequire(import.meta.url);
+    const cfg = require2("../firebase-applet-config.json");
+    if (cfg?.projectId && cfg.projectId !== "remixed-project-id") {
+      cachedProjectId = cfg.projectId;
+      return cachedProjectId;
+    }
+  } catch {
   }
-  const configPath = path.resolve(process.cwd(), "firebase-applet-config.json");
-  if (fs.existsSync(configPath)) {
-    try {
+  try {
+    const configPath = path.resolve(process.cwd(), "firebase-applet-config.json");
+    if (fs.existsSync(configPath)) {
       const parsed = JSON.parse(fs.readFileSync(configPath, "utf8"));
       if (parsed.projectId && parsed.projectId !== "remixed-project-id") {
-        return parsed.projectId;
+        cachedProjectId = parsed.projectId;
+        return cachedProjectId;
       }
-    } catch {
     }
+  } catch {
   }
-  return "cs-poc-snpvgfginbtste2w0eqtsps";
+  cachedProjectId = DEFAULT_FIREBASE_PROJECT_ID;
+  return cachedProjectId;
 }
 function getAdminAuth() {
   const projectId = loadProjectId();
@@ -1592,8 +1604,25 @@ var PORT = Number(process.env.PORT || 3e3);
 var largeUploadJson = express.json({ limit: "20mb" });
 var standardJson = express.json({ limit: "100kb" });
 var apiRouter = express.Router();
+app.use((req, _res, next) => {
+  const matched = req.headers["x-matched-path"] || req.headers["x-now-route-matches"];
+  if (matched && typeof matched === "string" && matched.startsWith("/api/")) {
+    req.url = matched;
+  }
+  if (req.url.startsWith("/api/index.js")) {
+    req.url = req.url.replace(/^\/api\/index\.js/, "/api") || "/api";
+  } else if (req.url.startsWith("/api/index")) {
+    req.url = req.url.replace(/^\/api\/index/, "/api") || "/api";
+  } else if (req.url.startsWith("/documents/") || req.url === "/health") {
+    req.url = `/api${req.url}`;
+  }
+  next();
+});
+apiRouter.get("/", (_req, res) => {
+  res.json({ status: "ok", service: "samajh-api" });
+});
 apiRouter.get("/health", (_req, res) => {
-  res.json({ status: "ok" });
+  res.json({ status: "ok", service: "samajh-api" });
 });
 apiRouter.post("/documents/analyze", largeUploadJson, requireFirebaseAuth, async (req, res) => {
   const wantsStream = Boolean(req.body?.stream === true) || String(req.headers.accept ?? "").includes("application/x-ndjson");
@@ -1756,7 +1785,6 @@ apiRouter.post("/documents/tts", standardJson, requireFirebaseAuth, async (req, 
   }
 });
 app.use("/api", apiRouter);
-app.use(apiRouter);
 app.use("/api", (_req, res) => {
   res.status(404).json({
     ok: false,
@@ -1830,7 +1858,9 @@ async function startServer() {
     );
   });
 }
-startServer();
+if (!process.env.VERCEL && !process.env.VERCEL_ENV && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
+  startServer();
+}
 var server_default = app;
 export {
   server_default as default

@@ -17,6 +17,85 @@ export async function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
+export async function prepareDocumentPayload(file: File): Promise<{
+  base64Data: string;
+  mimeType: string;
+  sizeBytes: number;
+}> {
+  if (file.type === 'application/pdf') {
+    const base64Data = await readFileAsBase64(file);
+    return {
+      base64Data,
+      mimeType: 'application/pdf',
+      sizeBytes: file.size,
+    };
+  }
+
+  if (file.type.startsWith('image/')) {
+    // If image is already lightweight (< 1.2 MB), use directly
+    if (file.size <= 1.2 * 1024 * 1024 && (file.type === 'image/jpeg' || file.type === 'image/png' || file.type === 'image/webp')) {
+      const base64Data = await readFileAsBase64(file);
+      return {
+        base64Data,
+        mimeType: file.type,
+        sizeBytes: file.size,
+      };
+    }
+
+    // For larger camera photos, resize to max 1920px at 0.86 JPEG quality.
+    // This reduces multi-MB phone photos to ~300-600 KB while preserving ultra-sharp OCR text.
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        const maxDim = 1920;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          void readFileAsBase64(file).then((raw) =>
+            resolve({ base64Data: raw, mimeType: file.type, sizeBytes: file.size })
+          );
+          return;
+        }
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+        const base64Data = dataUrl.split(',')[1] || '';
+        const sizeBytes = Math.round((base64Data.length * 3) / 4);
+        resolve({
+          base64Data,
+          mimeType: 'image/jpeg',
+          sizeBytes,
+        });
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        void readFileAsBase64(file).then((raw) =>
+          resolve({ base64Data: raw, mimeType: file.type, sizeBytes: file.size })
+        );
+      };
+      img.src = url;
+    });
+  }
+
+  const base64Data = await readFileAsBase64(file);
+  return {
+    base64Data,
+    mimeType: file.type,
+    sizeBytes: file.size,
+  };
+}
+
 export async function createCompressedImageThumbnail(file: File): Promise<string | null> {
   if (!file.type.startsWith('image/')) {
     return null;
