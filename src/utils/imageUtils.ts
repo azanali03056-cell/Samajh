@@ -32,8 +32,11 @@ export async function prepareDocumentPayload(file: File): Promise<{
   }
 
   if (file.type.startsWith('image/')) {
-    // If image is already lightweight (< 1.2 MB), use directly
-    if (file.size <= 1.2 * 1024 * 1024 && (file.type === 'image/jpeg' || file.type === 'image/png' || file.type === 'image/webp')) {
+    // If image is already lightweight (<= 600 KB), use directly
+    if (
+      file.size <= 600 * 1024 &&
+      (file.type === 'image/jpeg' || file.type === 'image/png' || file.type === 'image/webp')
+    ) {
       const base64Data = await readFileAsBase64(file);
       return {
         base64Data,
@@ -42,21 +45,18 @@ export async function prepareDocumentPayload(file: File): Promise<{
       };
     }
 
-    // For larger camera photos, resize to max 1920px at 0.86 JPEG quality.
-    // This reduces multi-MB phone photos to ~300-600 KB while preserving ultra-sharp OCR text.
+    // Resize larger phone photos progressively so base64 JSON stays safely under Vercel's 4.5 MB limit
     return new Promise((resolve) => {
       const url = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => {
         URL.revokeObjectURL(url);
-        const maxDim = 1920;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const width = Math.max(1, Math.round(img.width * scale));
-        const height = Math.max(1, Math.round(img.height * scale));
-
+        const attempts: Array<{ maxDim: number; quality: number }> = [
+          { maxDim: 1600, quality: 0.82 },
+          { maxDim: 1280, quality: 0.72 },
+          { maxDim: 1024, quality: 0.62 },
+        ];
         const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
           void readFileAsBase64(file).then((raw) =>
@@ -65,17 +65,30 @@ export async function prepareDocumentPayload(file: File): Promise<{
           return;
         }
 
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
+        let bestBase64 = '';
+        let bestBytes = 0;
+        for (const attempt of attempts) {
+          const scale = Math.min(1, attempt.maxDim / Math.max(img.width, img.height));
+          const width = Math.max(1, Math.round(img.width * scale));
+          const height = Math.max(1, Math.round(img.height * scale));
+          canvas.width = width;
+          canvas.height = height;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
 
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
-        const base64Data = dataUrl.split(',')[1] || '';
-        const sizeBytes = Math.round((base64Data.length * 3) / 4);
+          const dataUrl = canvas.toDataURL('image/jpeg', attempt.quality);
+          bestBase64 = dataUrl.split(',')[1] || '';
+          bestBytes = Math.round((bestBase64.length * 3) / 4);
+          if (bestBytes <= 2.4 * 1024 * 1024) {
+            break;
+          }
+        }
+
         resolve({
-          base64Data,
+          base64Data: bestBase64,
           mimeType: 'image/jpeg',
-          sizeBytes,
+          sizeBytes: bestBytes,
         });
       };
       img.onerror = () => {

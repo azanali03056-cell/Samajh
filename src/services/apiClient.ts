@@ -15,6 +15,12 @@ type StreamMessage =
   | { type: 'ping' }
   | { type: 'result'; statusCode: number; payload: AnalyzeDocumentResponse };
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+function apiUrl(pathname: string): string {
+  return API_BASE_URL ? `${API_BASE_URL}${pathname}` : pathname;
+}
+
 function buildNonJsonResponseError(status: number, rawBody?: string): AnalyzeDocumentResponse {
   const snippet = rawBody ? rawBody.slice(0, 160).replace(/\s+/g, ' ').trim() : '';
 
@@ -22,8 +28,8 @@ function buildNonJsonResponseError(status: number, rawBody?: string): AnalyzeDoc
     return {
       ok: false,
       reasonCode: 'VALIDATION_ERROR',
-      messageUrdu: 'فائل کا سائز بہت زیادہ ہے۔ تصویر کو خودکار طور پر چھوٹا کر دیا گیا ہے، براہ کرم دوبارہ کوشش کریں۔',
-      messageEnglish: 'Uploaded file exceeds server request size limit. The image was auto-compressed — please retry.',
+      messageUrdu: 'فائل کا سائز سرور کی حد سے زیادہ ہے۔ براہ کرم 3 MB سے کم سائز کی PDF یا صفحے کی صاف تصویر اپ لوڈ کریں۔',
+      messageEnglish: 'Uploaded file exceeds Vercel\'s serverless body size limit (4.5 MB). Please upload a PDF under 3 MB or a photo of the page.',
       trace: [],
     };
   }
@@ -104,7 +110,7 @@ export async function analyzeDocumentApi(params: {
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const res = await fetch('/api/documents/analyze', {
+      const res = await fetch(apiUrl('/api/documents/analyze'), {
         method: 'POST',
         signal: controller.signal,
         headers: {
@@ -245,7 +251,7 @@ export async function generateReplyDraftApi(params: {
   userInstruction?: string;
 }): Promise<DrafterOutput> {
   const token = await getFirebaseIdToken();
-  const res = await fetch('/api/documents/draft', {
+  const res = await fetch(apiUrl('/api/documents/draft'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -270,7 +276,7 @@ export async function generateReplyDraftApi(params: {
 
 export async function generateUrduTtsApi(ttsScriptUrdu: string): Promise<string> {
   const token = await getFirebaseIdToken();
-  const res = await fetch('/api/documents/tts', {
+  const res = await fetch(apiUrl('/api/documents/tts'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

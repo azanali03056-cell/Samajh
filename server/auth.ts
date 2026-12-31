@@ -1,10 +1,7 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
-import { getApp, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-
-import { createRequire } from 'node:module';
 
 const DEFAULT_FIREBASE_PROJECT_ID = 'cs-poc-snpvgfginbtste2w0eqtsps';
 let cachedProjectId: string | null = null;
@@ -13,19 +10,14 @@ function loadProjectId(): string {
   if (cachedProjectId) {
     return cachedProjectId;
   }
-  if (process.env.FIREBASE_PROJECT_ID) {
-    cachedProjectId = process.env.FIREBASE_PROJECT_ID;
+  const envProjectId = (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    ''
+  ).trim();
+  if (envProjectId) {
+    cachedProjectId = envProjectId;
     return cachedProjectId;
-  }
-  try {
-    const require = createRequire(import.meta.url);
-    const cfg = require('../firebase-applet-config.json') as { projectId?: string };
-    if (cfg?.projectId && cfg.projectId !== 'remixed-project-id') {
-      cachedProjectId = cfg.projectId;
-      return cachedProjectId;
-    }
-  } catch {
-    // Ignore in bundled serverless environments
   }
   try {
     const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
@@ -43,10 +35,121 @@ function loadProjectId(): string {
   return cachedProjectId;
 }
 
-function getAdminAuth() {
+export function getResolvedFirebaseProjectId(): string {
+  return loadProjectId();
+}
+
+interface GooglePublicKeysCache {
+  keys: Record<string, string>;
+  expiresAt: number;
+}
+
+let cachedKeys: GooglePublicKeysCache | null = null;
+
+async function fetchGooglePublicKeys(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (cachedKeys && cachedKeys.expiresAt > now) {
+    return cachedKeys.keys;
+  }
+
+  try {
+    const res = await fetch(
+      'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+    );
+    if (!res.ok) {
+      throw new Error(`Failed to fetch Google auth keys (HTTP ${res.status})`);
+    }
+
+    const cacheHeader = res.headers.get('cache-control') || '';
+    const maxAgeMatch = cacheHeader.match(/max-age=(\d+)/);
+    const ttlSeconds = maxAgeMatch ? parseInt(maxAgeMatch[1], 10) : 3600;
+
+    const keys = (await res.json()) as Record<string, string>;
+    cachedKeys = {
+      keys,
+      expiresAt: now + ttlSeconds * 1000,
+    };
+    return keys;
+  } catch (err) {
+    if (cachedKeys) {
+      return cachedKeys.keys;
+    }
+    throw err;
+  }
+}
+
+function base64UrlDecode(str: string): string {
+  let base64 = str.replace(/-/g, '+').replace(/_/g, '/');
+  while (base64.length % 4) {
+    base64 += '=';
+  }
+  return Buffer.from(base64, 'base64').toString('utf8');
+}
+
+export interface DecodedFirebaseToken {
+  uid: string;
+  email?: string;
+  email_verified?: boolean;
+  aud: string;
+  iss: string;
+  sub: string;
+  exp: number;
+  iat: number;
+}
+
+export async function verifyFirebaseIdToken(token: string): Promise<DecodedFirebaseToken> {
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Token does not have 3 JWT segments.');
+  }
+
+  const [headerB64, payloadB64, sigB64] = parts;
+  let header: { alg?: string; kid?: string };
+  let payload: DecodedFirebaseToken;
+
+  try {
+    header = JSON.parse(base64UrlDecode(headerB64)) as { alg?: string; kid?: string };
+    payload = JSON.parse(base64UrlDecode(payloadB64)) as DecodedFirebaseToken;
+  } catch {
+    throw new Error('Failed to parse JWT header or payload.');
+  }
+
+  if (header.alg !== 'RS256' || !header.kid) {
+    throw new Error('Invalid JWT algorithm or missing key ID (kid).');
+  }
+
   const projectId = loadProjectId();
-  const app = getApps().length ? getApp() : initializeApp({ projectId });
-  return getAuth(app);
+  const expectedIssuer = `https://securetoken.google.com/${projectId}`;
+
+  if (payload.aud !== projectId) {
+    throw new Error(`Token audience (${payload.aud}) does not match project ID (${projectId}).`);
+  }
+
+  if (payload.iss !== expectedIssuer) {
+    throw new Error(`Token issuer (${payload.iss}) does not match expected (${expectedIssuer}).`);
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.exp && payload.exp < nowSec) {
+    throw new Error('Firebase ID token has expired.');
+  }
+
+  const publicKeys = await fetchGooglePublicKeys();
+  const cert = publicKeys[header.kid];
+  if (!cert) {
+    throw new Error(`Google certificate for kid "${header.kid}" not found.`);
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  const signatureBuffer = Buffer.from(sigB64.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  const isValid = verifier.verify(cert, signatureBuffer);
+
+  if (!isValid) {
+    throw new Error('Cryptographic signature verification failed.');
+  }
+
+  return payload;
 }
 
 export interface AuthenticatedRequest extends Request {
@@ -85,7 +188,7 @@ export async function requireFirebaseAuth(
   }
 
   try {
-    const decoded = await getAdminAuth().verifyIdToken(idToken);
+    const decoded = await verifyFirebaseIdToken(idToken);
     if (!decoded.email_verified) {
       res.status(403).json({
         ok: false,
@@ -97,13 +200,13 @@ export async function requireFirebaseAuth(
     }
 
     req.user = {
-      uid: decoded.uid,
+      uid: decoded.sub || decoded.uid,
       email: decoded.email,
       emailVerified: Boolean(decoded.email_verified),
     };
     next();
   } catch (err) {
-    console.error('Firebase token verification failed:', err instanceof Error ? err.message : err);
+    console.error('Firebase token verification error:', err instanceof Error ? err.message : err);
     res.status(401).json({
       ok: false,
       reasonCode: 'VALIDATION_ERROR',

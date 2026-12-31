@@ -125,12 +125,15 @@ export function getConfiguredTtsModel(
   return normalizeModelId(env.GEMINI_TTS_MODEL || '') || DEFAULT_TTS_MODEL;
 }
 
+let cachedApiKey: string | null = null;
+
 export function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim().replace(/^["']|["']$/g, '');
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     throw new Error('GEMINI_API_KEY is not configured on the server.');
   }
-  if (!cachedClient) {
+  if (!cachedClient || cachedApiKey !== apiKey) {
+    cachedApiKey = apiKey;
     cachedClient = new GoogleGenAI({
       apiKey,
       apiVersion: 'v1beta',
@@ -696,9 +699,9 @@ export function classifyGeminiError(err: unknown): {
     return {
       statusCode: 503,
       messageUrdu:
-        'سرور پر Gemini API کلید ترتیب نہیں دی گئی ہے۔ براہ کرم ترتیبات میں GEMINI_API_KEY شامل کریں۔',
+        'سرور پر Gemini API کلید ترتیب نہیں دی گئی ہے۔ براہ کرم Vercel Environment Variables یا ترتیبات میں GEMINI_API_KEY شامل کریں اور ری ڈپلائی کریں۔',
       messageEnglish:
-        'GEMINI_API_KEY is not configured on the server. Please add a valid Gemini API key in Settings > Secrets.',
+        'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in Vercel Project Settings > Environment Variables (or Settings > Secrets) and redeploy.',
     };
   }
 

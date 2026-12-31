@@ -26,7 +26,6 @@ import {
   createCompressedImageThumbnail,
   generateSyntheticSampleFile,
   prepareDocumentPayload,
-  readFileAsBase64,
   type SyntheticSampleKind,
 } from '../utils/imageUtils.ts';
 
